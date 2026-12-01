@@ -159,3 +159,51 @@ jobs:
           path: dist/*.dmg
           if-no-files-found: error
           retention-days: 7
+
+  release:
+    name: Publish GitHub Release
+    needs: [test, build, macos-installer]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: boltdb-viewer-*
+          merge-multiple: true
+          path: dist
+      - name: Verify packages and create checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          packages=(dist/*.zip dist/*.tar.gz dist/*.deb dist/*.rpm dist/*-setup.exe dist/*.dmg)
+          test "${#packages[@]}" -eq 14
+          for arch in amd64 arm64; do
+            for suffix in "linux_${arch}.tar.gz" "linux_${arch}.deb" "linux_${arch}.rpm" \
+              "windows_${arch}.zip" "windows_${arch}-setup.exe" \
+              "darwin_${arch}.tar.gz" "darwin_${arch}.dmg"; do
+              matches=(dist/*_"$suffix")
+              test "${#matches[@]}" -eq 1
+            done
+          done
+          (cd dist && sha256sum ./*.zip ./*.tar.gz ./*.deb ./*.rpm ./*-setup.exe ./*.dmg > SHA256SUMS.txt)
+          (cd dist && sha256sum --check SHA256SUMS.txt)
+      - name: Create release and upload assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "Release already exists; refusing to overwrite its assets."
+            exit 1
+          fi
+          options=(--verify-tag --generate-notes --title "$RELEASE_TAG")
+          if [[ "$RELEASE_TAG" == *-* ]]; then
+            options+=(--prerelease)
+          fi
+          gh release create "$RELEASE_TAG" "${options[@]}" dist/*

@@ -48,7 +48,9 @@ go test -race ./...
 On a newly pushed tag, GitHub Actions runs tests and builds downloadable archives for Linux, Windows
 and macOS on amd64 and arm64. Linux builds also include DEB and RPM packages,
 Windows builds include per-user installers, and macOS builds include DMG images.
-They are available as workflow artifacts. Windows installers are unsigned; macOS
+After all builds pass, the workflow creates a GitHub Release with the packages
+and SHA-256 checksums. Packages are also available as workflow artifacts.
+Windows installers are unsigned; macOS
 applications are ad-hoc signed, without Apple notarization.
 For tags in `v1.2.3` or `1.2.3` form, installer versions use the tag; other
 tags use `0.0.<workflow run number>`.

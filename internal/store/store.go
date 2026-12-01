@@ -1,6 +1,6 @@
 // Package store is the bbolt access layer for the viewer.
 //
-// Everything that touches the database lives here so the Fyne code stays a
+// Everything that touches the database lives here so the UI stays a
 // pure view. The design point that matters is nested buckets: paths are
 // resolved segment by segment (see Path) rather than being flattened into a
 // single name, which is what a top-level-only lookup would do.
@@ -10,12 +10,21 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"sync"
 	"time"
 
 	bolt "go.etcd.io/bbolt"
 )
+
+// Snapshot writes a consistent copy of the database to w.
+func (s *Store) Snapshot(w io.Writer) error {
+	return s.view(func(tx *bolt.Tx) error {
+		_, err := tx.WriteTo(w)
+		return err
+	})
+}
 
 var (
 	// ErrEmptyPath is returned when a lookup is attempted without a bucket name.
@@ -330,6 +339,23 @@ func (s *Store) Value(parent Path, key []byte, limit int) (data []byte, truncate
 		return nil, false, err
 	}
 	return data, truncated, nil
+}
+
+// WriteValue streams a value to w while its read transaction remains open.
+// The value is not copied into an additional application-sized buffer.
+func (s *Store) WriteValue(parent Path, key []byte, w io.Writer) error {
+	return s.view(func(tx *bolt.Tx) error {
+		b, err := resolve(tx, parent)
+		if err != nil {
+			return err
+		}
+		v := b.Get(key)
+		if v == nil {
+			return fmt.Errorf("%w: %s", ErrKeyNotFound, key)
+		}
+		_, err = io.Copy(w, bytes.NewReader(v))
+		return err
+	})
 }
 
 // DeleteKey removes key from the bucket at parent. Nested buckets are left

@@ -83,6 +83,21 @@ func openStore(t *testing.T, path string, writable bool) *Store {
 	return s
 }
 
+type failingWriter struct{ err error }
+
+func (w failingWriter) Write([]byte) (int, error) { return 0, w.err }
+
+func TestWriteValueErrors(t *testing.T) {
+	s := openStore(t, buildDB(t), false)
+	writeErr := errors.New("write failed")
+	if err := s.WriteValue(NewPath("A"), []byte("a1"), failingWriter{writeErr}); !errors.Is(err, writeErr) {
+		t.Fatalf("write error = %v", err)
+	}
+	if err := s.WriteValue(NewPath("A"), []byte("missing"), &bytes.Buffer{}); !errors.Is(err, ErrKeyNotFound) {
+		t.Fatalf("missing key error = %v", err)
+	}
+}
+
 func TestBuckets(t *testing.T) {
 	s := openStore(t, buildDB(t), false)
 

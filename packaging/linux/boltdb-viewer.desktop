@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=BoltDB Viewer
+Comment=Browse bbolt databases
+Exec=boltdb-viewer
+Icon=boltdb-viewer
+Terminal=false
+Categories=Development;Utility;

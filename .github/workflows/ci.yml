@@ -1,0 +1,161 @@
+name: CI
+
+on:
+  push:
+    tags: ["*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+env:
+  GOWORK: "off"
+  GOFLAGS: -mod=readonly
+
+jobs:
+  test:
+    name: Test
+    if: github.event.created
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          check-latest: true
+      - name: Verify and test
+        run: |
+          go mod download
+          go mod verify
+          test -z "$(gofmt -l .)"
+          go test -race ./...
+          go vet ./...
+          git diff --exit-code -- go.mod go.sum
+
+  build:
+    name: Build ${{ matrix.os }} / ${{ matrix.arch }}
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [linux, windows, darwin]
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          check-latest: true
+      - name: Choose package version
+        id: version
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF_NAME" =~ ^v?([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            echo "value=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+          else
+            echo "value=0.0.${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build and package
+        env:
+          GOOS: ${{ matrix.os }}
+          GOARCH: ${{ matrix.arch }}
+          CGO_ENABLED: "0"
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist package
+          if [[ "$GOOS" == windows ]]; then
+            go build -trimpath -o package/boltdb_viewer.exe .
+            cp README.md package/
+            (cd package && zip -q "../dist/boltdb_viewer_${GOOS}_${GOARCH}.zip" ./*)
+          else
+            go build -trimpath -o package/boltdb_viewer .
+            cp README.md package/
+            tar -C package -czf "dist/boltdb_viewer_${GOOS}_${GOARCH}.tar.gz" .
+          fi
+      - name: Install Linux packaging tools
+        if: matrix.os == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends rpm desktop-file-utils
+      - name: Build DEB and RPM packages
+        if: matrix.os == 'linux'
+        env:
+          TARGET_ARCH: ${{ matrix.arch }}
+          PACKAGE_VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          desktop-file-validate packaging/linux/boltdb-viewer.desktop
+          python3 scripts/package_linux.py --binary package/boltdb_viewer \
+            --output dist --arch "$TARGET_ARCH" --version "$PACKAGE_VERSION"
+      - name: Install Windows packaging tool
+        if: matrix.os == 'windows'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends nsis
+      - name: Build Windows installer
+        if: matrix.os == 'windows'
+        env:
+          TARGET_ARCH: ${{ matrix.arch }}
+          PACKAGE_VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          makensis -DARCH="$TARGET_ARCH" -DVERSION="$PACKAGE_VERSION" \
+            -DOUTPUT="$PWD/dist/boltdb-viewer_${PACKAGE_VERSION}_windows_${TARGET_ARCH}-setup.exe" \
+            -DBINARY="$PWD/package/boltdb_viewer.exe" -DICON="$PWD/resources/icon.ico" \
+            -DREADME="$PWD/README.md" -DLICENSE="$PWD/LICENSE" packaging/windows/installer.nsi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: boltdb-viewer-${{ matrix.os }}-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  macos-installer:
+    name: macOS DMG / ${{ matrix.arch }}
+    needs: build
+    runs-on: macos-15
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: boltdb-viewer-darwin-${{ matrix.arch }}
+          path: dist
+      - name: Choose package version
+        id: version
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF_NAME" =~ ^v?([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            echo "value=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+          else
+            echo "value=0.0.${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build DMG
+        env:
+          TARGET_ARCH: ${{ matrix.arch }}
+          PACKAGE_VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          mkdir -p package
+          tar -xzf "dist/boltdb_viewer_darwin_${TARGET_ARCH}.tar.gz" -C package
+          bash scripts/package_macos.sh package/boltdb_viewer dist "$PACKAGE_VERSION" "$TARGET_ARCH"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: boltdb-viewer-dmg-${{ matrix.arch }}
+          path: dist/*.dmg
+          if-no-files-found: error
+          retention-days: 7

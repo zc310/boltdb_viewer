@@ -1,5 +1,7 @@
 # BoltDB Viewer
 
+[![Listed on Awesome MyGo](https://awesomemygo.dev/badge.svg)](https://awesomemygo.dev/apps/boltdb-viewer)
+
 A [bolt database](https://github.com/etcd-io/bbolt) viewer built with Go and [MyGo](https://github.com/egoist/mygo)'s native UI.
 
 ![BoltDB Viewer screenshot](https://github.com/zc310/boltdb_viewer/releases/download/v2.0.0/Screenshot.From.2026-12-01.15-49-55.png)

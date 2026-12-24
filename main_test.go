@@ -62,7 +62,7 @@ func TestBrowseSample(t *testing.T) {
 	for _, child := range users.children {
 		if string(child.entry.Name) == "user:1" {
 			b.selectNode(child)
-			if !strings.HasPrefix(b.value, "eyJpZCI6") {
+			if !strings.Contains(b.value, `"name": "User 1"`) {
 				t.Fatalf("unexpected value: %q", b.value)
 			}
 			return
@@ -211,6 +211,50 @@ func TestValueModesAndNarrowLayout(t *testing.T) {
 	if !strings.Contains(b.value, "68 65 6c 6c 6f") {
 		t.Fatalf("hex: %q", b.value)
 	}
+	b.mode = "JSON"
+	b.data = []byte(`{"b":2,"a":1}`)
+	b.pretty = true
+	b.renderValue()
+	if b.value != "{\n  \"b\": 2,\n  \"a\": 1\n}" {
+		t.Fatalf("json pretty: %q", b.value)
+	}
+	b.pretty = false
+	b.renderValue()
+	if b.value != `{"b":2,"a":1}` {
+		t.Fatalf("json raw: %q", b.value)
+	}
+	b.data = []byte(`{not json}`)
+	b.pretty = true
+	b.renderValue()
+	if b.value != `{not json}` {
+		t.Fatalf("invalid json: %q", b.value)
+	}
+	b.mode = "Auto"
+	b.data = []byte(`{"b":2,"a":1}`)
+	b.pretty = true
+	b.renderValue()
+	if b.effectiveMode() != "JSON" || b.value != "{\n  \"b\": 2,\n  \"a\": 1\n}" {
+		t.Fatalf("auto json: %q (%q)", b.value, b.effectiveMode())
+	}
+	b.data = []byte("123")
+	b.renderValue()
+	if b.effectiveMode() == "JSON" {
+		t.Fatal("JSON scalar detected as JSON in Auto mode")
+	}
+	b.data = []byte("plain text")
+	b.renderValue()
+	if b.effectiveMode() == "JSON" {
+		t.Fatal("plain text detected as JSON in Auto mode")
+	}
+	b.data = []byte(`{"truncated":`)
+	b.renderValue()
+	if b.effectiveMode() != "JSON" {
+		t.Fatal("truncated JSON not detected in Auto mode")
+	}
+	// Auto detects JSON again so the tester renders the code editor.
+	b.data = []byte(`{"a":1}`)
+	b.pretty = true
+	b.renderValue()
 	tester := ui.NewTester(b.view, 390, 844)
 	if !tester.HasText("Open") {
 		t.Fatal("toolbar missing in narrow layout")
@@ -219,6 +263,12 @@ func TestValueModesAndNarrowLayout(t *testing.T) {
 	tester.Frame()
 	if !tester.HasText("Back") {
 		t.Fatal("back navigation missing in narrow layout")
+	}
+	if b.code == nil {
+		t.Fatal("JSON code editor missing")
+	}
+	if got := b.code.Buffer.String(); got != b.value {
+		t.Fatalf("JSON editor shows %q, want %q", got, b.value)
 	}
 	// About sits in the toolbar, which collapses into an overflow menu on
 	// narrow screens.

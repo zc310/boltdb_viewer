@@ -25,8 +25,11 @@ at the end of the toolbar.
 ## Browse
 
 - Expand a bucket to load its children and select a key to inspect it.
-- Values can be viewed as Base64, raw text, or hex. Previews are limited to
-  4 KiB to keep rendering responsive; **Export value** saves the complete value.
+- Values open in **Auto** mode: JSON objects and arrays use a read-only code
+  editor with syntax highlighting and line numbers. Base64, raw text, hex and
+  explicit JSON modes are also available, and **Pretty** pretty-prints JSON;
+  invalid JSON falls back to the raw bytes. Previews are limited to 4 KiB to
+  keep rendering responsive; **Export value** saves the complete value.
 - Search finds key names by prefix across nested buckets. Results are limited
   to 500. Bucket listings are limited to 2,000 entries.
 - **All keys** displays keys across buckets, 200 per page.

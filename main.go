@@ -6,6 +6,7 @@ import (
 	"embed"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 )
 
 type node struct {
@@ -78,6 +80,7 @@ type browser struct {
 	value     string
 	data      []byte
 	mode      string
+	pretty    bool
 	epoch     uint64
 	selection uint64
 	query     string
@@ -96,6 +99,7 @@ type browser struct {
 	tableBusy bool
 	status    string
 	width     float32
+	code      *editor.State
 }
 
 func newBrowser(db *store.Store) (*browser, error) {
@@ -103,7 +107,7 @@ func newBrowser(db *store.Store) (*browser, error) {
 	if err != nil {
 		return nil, err
 	}
-	b := &browser{db: db, width: 300, status: db.Path(), mode: "Base64"}
+	b := &browser{db: db, width: 300, status: db.Path(), mode: "Auto", pretty: true}
 	for _, root := range roots {
 		b.roots = append(b.roots, &node{entry: root})
 	}
@@ -410,14 +414,43 @@ func (b *browser) applyValue(n *node, value []byte, truncated bool, err error) {
 	if truncated {
 		b.status += fmt.Sprintf(" — showing first %d bytes; export for full value", previewLimit)
 	}
+	if b.effectiveMode() == "JSON" && len(b.data) > 0 && !json.Valid(b.data) {
+		b.status += " — not valid JSON"
+	}
+}
+
+// looksLikeJSON reports whether data starts with a JSON object or array, the
+// usual shape of a stored JSON value. Scalars stay in the mode the user picks.
+// A preview can be truncated, so this does not require valid JSON.
+func looksLikeJSON(data []byte) bool {
+	trimmed := bytes.TrimSpace(data)
+	return len(trimmed) > 0 && (trimmed[0] == '{' || trimmed[0] == '[')
+}
+
+// effectiveMode resolves Auto to JSON for values that looksLikeJSON.
+func (b *browser) effectiveMode() string {
+	if b.mode == "Auto" && looksLikeJSON(b.data) {
+		return "JSON"
+	}
+	return b.mode
 }
 
 func (b *browser) renderValue() {
-	switch b.mode {
+	switch b.effectiveMode() {
 	case "Raw":
 		b.value = string(b.data)
 	case "Hex":
 		b.value = hex.Dump(b.data)
+	case "JSON":
+		if b.pretty {
+			var buf bytes.Buffer
+			// Indent keeps the original key order and number literals.
+			if err := json.Indent(&buf, b.data, "", "  "); err == nil {
+				b.value = buf.String()
+				return
+			}
+		}
+		b.value = string(b.data)
 	default:
 		b.value = base64.StdEncoding.EncodeToString(b.data)
 	}
@@ -671,8 +704,13 @@ func (b *browser) valueView(c *ui.Context) {
 	ui.Column(c).Grow(1).Gap(8).Children(func() {
 		ui.ScrollHorizontal(c).Height(44).Children(func() {
 			ui.Row(c).Gap(8).Children(func() {
-				if ui.Select(c, &b.mode, []string{"Base64", "Raw", "Hex"}).Changed() && b.data != nil {
+				if ui.Select(c, &b.mode, []string{"Auto", "Base64", "Raw", "Hex", "JSON"}).Changed() && b.data != nil {
 					b.renderValue()
+				}
+				if b.effectiveMode() == "JSON" {
+					if ui.Checkbox(c, &b.pretty, "Pretty").Tooltip("Pretty-print JSON").Changed() && b.data != nil {
+						b.renderValue()
+					}
 				}
 				if labeledIconButton(c, "Export value", iconExport).Disabled(b.selected == nil || b.selected.entry.IsBucket).Clicked() {
 					b.export(false)
@@ -682,15 +720,37 @@ func (b *browser) valueView(c *ui.Context) {
 				}
 			})
 		})
-		ui.TextArea(c, &b.value).ReadOnly(true).Grow(1)
+		if b.effectiveMode() == "JSON" {
+			b.jsonEditor(c)
+		} else {
+			ui.TextArea(c, &b.value).ReadOnly(true).Grow(1)
+		}
 	})
+}
+
+// jsonEditor shows JSON with syntax highlighting and line numbers in a
+// read-only code editor, keeping its scroll position between frames.
+func (b *browser) jsonEditor(c *ui.Context) {
+	if b.code == nil {
+		b.code = &editor.State{
+			Buffer:      editor.NewBuffer(""),
+			ReadOnly:    true,
+			LineNumbers: editor.LineNumbersOn,
+			Label:       "JSON value",
+		}
+		b.code.Buffer.SetLanguage(editor.LanguageNamed("json"))
+	}
+	if b.code.Buffer.String() != b.value {
+		b.code.Buffer.Reset(b.value)
+	}
+	editor.View(c, b.code).Grow(1)
 }
 
 func main() {
 	if len(os.Args) > 2 {
 		log.Fatal("usage: boltdb_viewer [database]")
 	}
-	b := &browser{width: 300, mode: "Base64", status: "Open a database"}
+	b := &browser{width: 300, mode: "Auto", pretty: true, status: "Open a database"}
 	mygo.App.WhenReady(func() {
 		b.window = mygo.NewWindow(mygo.WindowOptions{
 			Title: "BoltDB Viewer", Width: 1000, Height: 700,

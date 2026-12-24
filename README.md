@@ -25,6 +25,8 @@ at the end of the toolbar.
 ## Browse
 
 - Expand a bucket to load its children and select a key to inspect it.
+- **Copy** copies the value, the key, or the full path; right-click a tree row
+  to copy its key or path.
 - Values open in **Auto** mode: JSON objects and arrays use a read-only code
   editor with syntax highlighting and line numbers, and PNG, JPEG and GIF
   values show a thumbnail preview. Base64, raw text, hex and explicit JSON

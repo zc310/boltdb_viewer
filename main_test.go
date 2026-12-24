@@ -386,6 +386,77 @@ func TestImagePreview(t *testing.T) {
 	}
 }
 
+func TestCopyActions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sample.db")
+	if err := store.CreateSample(path); err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.Open(path, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	b, err := newBrowser(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var users *node
+	for _, root := range b.roots {
+		if string(root.entry.Name) == "Users" {
+			users = root
+		}
+	}
+	if users == nil {
+		t.Fatal("Users bucket missing")
+	}
+	b.load(users)
+	b.toggleNode(users)
+	var user *node
+	for _, child := range users.children {
+		if string(child.entry.Name) == "user:1" {
+			user = child
+		}
+	}
+	if user == nil {
+		t.Fatal("user:1 missing")
+	}
+	b.selectNode(user)
+
+	tester := ui.NewTester(b.view, 1200, 800)
+	tester.Frame()
+
+	tester.Frame()
+	if err := tester.Click("Copy options"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tester.Click("Copy key"); err != nil {
+		t.Fatal(err)
+	}
+	if got := tester.Clipboard(); got != "user:1" {
+		t.Fatalf("copied key = %q", got)
+	}
+
+	tester.Frame()
+	if err := tester.Click("Copy options"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tester.Click("Copy path"); err != nil {
+		t.Fatal(err)
+	}
+	if got := tester.Clipboard(); got != "Users/user:1" {
+		t.Fatalf("copied path = %q", got)
+	}
+
+	tester.Frame()
+	if err := tester.Click("Copy"); err != nil {
+		t.Fatal(err)
+	}
+	if got := tester.Clipboard(); !strings.Contains(got, `"name": "User 1"`) {
+		t.Fatalf("copied value = %q", got)
+	}
+}
+
 func TestToolbarOverflowsOnNarrowScreens(t *testing.T) {
 	b := newTestBrowser()
 	tester := ui.NewTester(b.view, 390, 844)

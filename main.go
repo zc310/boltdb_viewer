@@ -355,6 +355,34 @@ func imageKind(data []byte) string {
 	return ""
 }
 
+// copyText puts s on the clipboard and reports what was copied.
+func (b *browser) copyText(what, s string) {
+	if s == "" {
+		return
+	}
+	ui.Current().Clipboard().SetText(s)
+	b.status = "Copied " + what
+	b.touch()
+}
+
+func (b *browser) copyKey(n *node) {
+	if n == nil {
+		return
+	}
+	b.copyText("key", string(n.entry.Name))
+}
+
+func (b *browser) copyPath(n *node) {
+	if n == nil || len(n.entry.Name) == 0 {
+		return
+	}
+	b.copyText("path", n.parent.Child(n.entry.Name).String())
+}
+
+func (b *browser) copyValue() {
+	b.copyText("value", b.value.Get())
+}
+
 func (b *browser) changeWritable(on bool) {
 	if b.db == nil {
 		return
@@ -752,7 +780,10 @@ func (b *browser) treeView() {
 		ui.Text("BUCKETS & KEYS").Style(s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(s.Palette.TextMuted), s.Padding(4, 8))
 		ui.List(b.rows, func(row treeRow) *node { return row.node }, func(row treeRow, r ui.ListRow) {
 			n := row.node
-			line := ui.Row().Key(n)
+			line := ui.Row().Key(n).ContextMenu(func(m *ui.Menu) {
+				m.Item("Copy key").OnClick(func() { b.copyKey(n) })
+				m.Item("Copy path").OnClick(func() { b.copyPath(n) })
+			})
 			attrs := []s.Attr{s.Height(36), s.Padding(0, 4), s.Radius(6), s.Overflow(s.Clip)}
 			if sameTreeNode(b.selected, n) {
 				attrs = append(attrs, s.Background(s.Palette.Accent.Alpha(0.14)))
@@ -818,6 +849,22 @@ func (b *browser) valueView() {
 				ui.Show(func() bool { return b.effectiveMode() == "JSON" }, func() {
 					ui.Checkbox(b.pretty, "Pretty").Tooltip("Pretty-print JSON").OnChange(func() {
 						b.renderValue()
+					})
+				})
+				copyBtn := ui.SplitButton("Copy")
+				hasValue := b.selected != nil && !b.selected.entry.IsBucket
+				copyBtn.Button.Disabled(!hasValue).OnClick(func() {
+					b.copyValue()
+				})
+				copyBtn.Arrow.Label("Copy options").PopoverMenuButton(func(m *ui.Menu) {
+					m.Item("Copy key").Disabled(b.selected == nil).OnClick(func() {
+						b.copyKey(b.selected)
+					})
+					m.Item("Copy path").Disabled(b.selected == nil).OnClick(func() {
+						b.copyPath(b.selected)
+					})
+					m.Item("Copy value").Disabled(!hasValue).OnClick(func() {
+						b.copyValue()
 					})
 				})
 				labeledIconButton("Export value", iconExport).Disabled(b.selected == nil || b.selected.entry.IsBucket).OnClick(func() {

@@ -3,6 +3,11 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"image"
+	"image/color"
+	"image/gif"
+	"image/jpeg"
+	"image/png"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -305,6 +310,79 @@ func TestValueModesAndNarrowLayout(t *testing.T) {
 	}
 	if !tester.HasText("BoltDB Viewer") {
 		t.Fatal("about dialog missing in narrow layout")
+	}
+}
+
+func TestImagePreview(t *testing.T) {
+	img := image.NewRGBA(image.Rect(0, 0, 4, 3))
+	for y := 0; y < 3; y++ {
+		for x := 0; x < 4; x++ {
+			img.Set(x, y, color.RGBA{R: 200, G: 100, B: 50, A: 255})
+		}
+	}
+	encode := func(t *testing.T, format string) []byte {
+		t.Helper()
+		var buf bytes.Buffer
+		var err error
+		switch format {
+		case "png":
+			err = png.Encode(&buf, img)
+		case "jpeg":
+			err = jpeg.Encode(&buf, img, nil)
+		case "gif":
+			err = gif.Encode(&buf, img, nil)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+
+	path := filepath.Join(t.TempDir(), "images.db")
+	db, err := bolt.Open(path, 0600, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = db.Update(func(tx *bolt.Tx) error {
+		bucket, err := tx.CreateBucket([]byte("images"))
+		if err != nil {
+			return err
+		}
+		for _, tc := range []struct{ key, format string }{
+			{"a.png", "png"}, {"a.jpg", "jpeg"}, {"a.gif", "gif"},
+		} {
+			if err := bucket.Put([]byte(tc.key), encode(t, tc.format)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := store.Open(path, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	b, err := newBrowser(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.load(b.roots[0])
+	want := map[string]string{"a.png": "PNG", "a.jpg": "JPEG", "a.gif": "GIF"}
+	for _, child := range b.roots[0].children {
+		b.selectNode(child)
+		if b.image == nil || b.imageType != want[string(child.entry.Name)] {
+			t.Fatalf("%s: image %v type %q err %q", child.entry.Name, b.image, b.imageType, b.imageErr)
+		}
+		if w, h := ui.ImageSize(b.image); int(w) != 4 || int(h) != 3 {
+			t.Fatalf("%s: size %vx%v", child.entry.Name, w, h)
+		}
 	}
 }
 

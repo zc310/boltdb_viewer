@@ -31,7 +31,13 @@ type node struct {
 	children []*node
 }
 
-const previewLimit = 4096
+const (
+	previewLimit = 4096
+	// imageLimit caps how much of an image value is read for a preview.
+	imageLimit = 32 << 20
+	// imageSide caps the longest side of a decoded image preview.
+	imageSide = 2048
+)
 
 //go:embed resources/icon.png
 var appIconPNG []byte
@@ -106,6 +112,9 @@ type browser struct {
 	treeScroll    *ui.ScrollState
 	hitsScroll    *ui.ScrollState
 	entriesScroll *ui.ScrollState
+	image         *ui.Bitmap
+	imageType     string
+	imageErr      string
 }
 
 func newBrowser(db *store.Store) (*browser, error) {
@@ -269,6 +278,9 @@ func (b *browser) selectNode(n *node) {
 	b.detail = true
 	b.selected = n
 	b.data = nil
+	b.image = nil
+	b.imageType = ""
+	b.imageErr = ""
 	b.value.Set("")
 	b.touch()
 	if n.entry.IsBucket {
@@ -282,18 +294,65 @@ func (b *browser) selectNode(n *node) {
 	}
 	if b.window == nil {
 		value, truncated, err := b.db.Value(n.parent, n.entry.Name, previewLimit)
+		if err == nil {
+			b.image, b.imageType, b.imageErr = decodeImage(b.db, n.parent, n.entry.Name, value, truncated)
+		}
 		b.applyValue(n, value, truncated, err)
 		return
 	}
 	db, epoch := b.db, b.epoch
 	go func() {
 		value, truncated, err := db.Value(n.parent, n.entry.Name, previewLimit)
+		var img *ui.Bitmap
+		var kind, imgErr string
+		if err == nil {
+			img, kind, imgErr = decodeImage(db, n.parent, n.entry.Name, value, truncated)
+		}
 		b.post(epoch, func() {
 			if selection == b.selection {
+				b.image, b.imageType, b.imageErr = img, kind, imgErr
 				b.applyValue(n, value, truncated, err)
 			}
 		})
 	}()
+}
+
+// decodeImage decodes a thumbnail of value when it is a PNG, JPEG or GIF,
+// reading the whole value when the preview cut it short.
+func decodeImage(db *store.Store, parent store.Path, key, value []byte, truncated bool) (*ui.Bitmap, string, string) {
+	kind := imageKind(value)
+	if kind == "" {
+		return nil, "", ""
+	}
+	data := value
+	if truncated {
+		full, tooLarge, err := db.Value(parent, key, imageLimit)
+		if err != nil {
+			return nil, kind, err.Error()
+		}
+		if tooLarge {
+			return nil, kind, "image is too large to preview"
+		}
+		data = full
+	}
+	img, err := ui.DecodeBitmapScaled(data, imageSide)
+	if err != nil {
+		return nil, kind, err.Error()
+	}
+	return img, kind, ""
+}
+
+// imageKind reports the format of data when it is a PNG, JPEG or GIF.
+func imageKind(data []byte) string {
+	switch {
+	case bytes.HasPrefix(data, []byte("\x89PNG\r\n\x1a\n")):
+		return "PNG"
+	case len(data) >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF:
+		return "JPEG"
+	case bytes.HasPrefix(data, []byte("GIF87a")), bytes.HasPrefix(data, []byte("GIF89a")):
+		return "GIF"
+	}
+	return ""
 }
 
 func (b *browser) changeWritable(on bool) {
@@ -451,12 +510,20 @@ func (b *browser) applyValue(n *node, value []byte, truncated bool, err error) {
 	}
 	b.data = value
 	b.renderValue()
-	b.status = fmt.Sprintf("%s: %s (%d bytes)", n.parent, n.entry.Display(), n.entry.Size)
-	if truncated {
-		b.status += fmt.Sprintf(" — showing first %d bytes; export for full value", previewLimit)
-	}
-	if b.effectiveMode() == "JSON" && len(b.data) > 0 && !json.Valid(b.data) {
-		b.status += " — not valid JSON"
+	switch {
+	case b.image != nil:
+		w, h := ui.ImageSize(b.image)
+		b.status = fmt.Sprintf("%s: %s (%d bytes; %s %d×%d)", n.parent, n.entry.Display(), n.entry.Size, b.imageType, int(w), int(h))
+	case b.imageType != "":
+		b.status = fmt.Sprintf("%s: %s (%d bytes; %s image, preview unavailable: %s)", n.parent, n.entry.Display(), n.entry.Size, b.imageType, b.imageErr)
+	default:
+		b.status = fmt.Sprintf("%s: %s (%d bytes)", n.parent, n.entry.Display(), n.entry.Size)
+		if truncated {
+			b.status += fmt.Sprintf(" — showing first %d bytes; export for full value", previewLimit)
+		}
+		if b.effectiveMode() == "JSON" && len(b.data) > 0 && !json.Valid(b.data) {
+			b.status += " — not valid JSON"
+		}
 	}
 	b.touch()
 }
@@ -761,11 +828,31 @@ func (b *browser) valueView() {
 				})
 			})
 		})
-		if b.effectiveMode() == "JSON" {
-			b.jsonEditor()
-		} else {
-			ui.TextArea(b.value).ReadOnly(true).Style(s.Grow(1))
-		}
+		ui.Dynamic(func() {
+			if b.mode.Get() == "Auto" && b.image != nil {
+				b.imageView()
+				return
+			}
+			switch b.effectiveMode() {
+			case "JSON":
+				b.jsonEditor()
+			default:
+				ui.TextArea(b.value).ReadOnly(true).Style(s.Grow(1))
+			}
+		})
+	})
+}
+
+// imageView shows a decoded PNG, JPEG or GIF at its own size, scaled down
+// to fit the room the value view leaves it.
+func (b *browser) imageView() {
+	w, h := ui.ImageSize(b.image)
+	ui.Column().Style(s.Grow(1), s.Gap(8), s.MinHeight(0)).Children(func() {
+		ui.Row().Style(s.Gap(8)).Children(func() {
+			ui.Text("Image").Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(s.Palette.TextMuted))
+			ui.Textf("%s · %d × %d", b.imageType, int(w), int(h)).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+		})
+		ui.Image(b.image).Fit(ui.ScaleDown).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0))
 	})
 }
 

@@ -17,6 +17,7 @@ import (
 	"boltdb_viewer/internal/store"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
@@ -60,10 +61,10 @@ func loadIcon(name string) *ui.SVG {
 	return ui.MustParseSVG(data)
 }
 
-func labeledIconButton(c *ui.Context, label string, icon *ui.SVG) ui.Element {
-	return ui.Button(c, "").Label(label).Children(func() {
-		ui.Icon(c, icon).Size(16, 16).Shrink(0)
-		ui.Text(c, label).SingleLine()
+func labeledIconButton(label string, icon *ui.SVG) ui.Element {
+	return ui.Button("").Label(label).Children(func() {
+		ui.Icon(icon).Style(s.Width(16), s.Height(16), s.NoShrink(true))
+		ui.Text(label).Style(s.SingleLine(true))
 	})
 }
 
@@ -73,33 +74,38 @@ type treeRow struct {
 }
 
 type browser struct {
-	db        *store.Store
-	window    *mygo.Window
-	roots     []*node
-	rows      []treeRow
-	value     string
-	data      []byte
-	mode      string
-	pretty    bool
-	epoch     uint64
-	selection uint64
-	query     string
-	hits      []store.Hit
-	searching bool
-	results   bool
-	detail    bool
-	selected  *node
-	confirm   bool
-	about     bool
-	entries   []store.Entry
-	page      int
-	total     int
-	hasMore   bool
-	table     bool
-	tableBusy bool
-	status    string
-	width     float32
-	code      *editor.State
+	db            *store.Store
+	window        *mygo.Window
+	roots         []*node
+	rows          []treeRow
+	value         *ui.Signal[string]
+	data          []byte
+	mode          *ui.Signal[string]
+	pretty        *ui.Signal[bool]
+	epoch         uint64
+	selection     uint64
+	query         *ui.Signal[string]
+	hits          []store.Hit
+	searching     bool
+	results       *ui.Signal[bool]
+	detail        bool
+	selected      *node
+	confirm       *ui.Signal[bool]
+	about         *ui.Signal[bool]
+	entries       []store.Entry
+	page          int
+	total         int
+	hasMore       bool
+	table         *ui.Signal[bool]
+	tableBusy     bool
+	status        string
+	width         *ui.Signal[float32]
+	writable      *ui.Signal[bool]
+	revision      *ui.Signal[int]
+	code          *editor.State
+	treeScroll    *ui.ScrollState
+	hitsScroll    *ui.ScrollState
+	entriesScroll *ui.ScrollState
 }
 
 func newBrowser(db *store.Store) (*browser, error) {
@@ -107,7 +113,24 @@ func newBrowser(db *store.Store) (*browser, error) {
 	if err != nil {
 		return nil, err
 	}
-	b := &browser{db: db, width: 300, status: db.Path(), mode: "Auto", pretty: true}
+	b := &browser{
+		db:            db,
+		width:         ui.NewSignal[float32](300),
+		status:        db.Path(),
+		mode:          ui.NewSignal("Auto"),
+		pretty:        ui.NewSignal(true),
+		query:         ui.NewSignal(""),
+		value:         ui.NewSignal(""),
+		writable:      ui.NewSignal(db.Writable()),
+		about:         ui.NewSignal(false),
+		results:       ui.NewSignal(false),
+		table:         ui.NewSignal(false),
+		confirm:       ui.NewSignal(false),
+		revision:      ui.NewSignal(0),
+		treeScroll:    ui.NewScrollState(),
+		hitsScroll:    ui.NewScrollState(),
+		entriesScroll: ui.NewScrollState(),
+	}
 	for _, root := range roots {
 		b.roots = append(b.roots, &node{entry: root})
 	}
@@ -115,13 +138,21 @@ func newBrowser(db *store.Store) (*browser, error) {
 	return b, nil
 }
 
+// touch asks the view to rebuild: 1.0 views run once, so plain fields the
+// view reads change only when a revision signal tells it to run again.
+func (b *browser) touch() {
+	b.revision.Update(func(n int) int { return n + 1 })
+}
+
 // post transfers worker results to the UI thread, discarding results from an
 // earlier database after the user opens a different file.
 func (b *browser) post(epoch uint64, fn func()) {
 	b.window.Update(func() {
-		if epoch == b.epoch {
-			fn()
+		if epoch != b.epoch {
+			return
 		}
+		fn()
+		b.touch()
 	})
 }
 
@@ -132,6 +163,7 @@ func (b *browser) openDialog() {
 		win.Update(func() {
 			if err != nil {
 				b.status = err.Error()
+				b.touch()
 				return
 			}
 			if len(paths) > 0 {
@@ -150,16 +182,17 @@ func (b *browser) openPathMode(path string, writable bool) {
 	b.db = nil
 	b.roots = nil
 	b.rows = nil
-	b.value = ""
+	b.value.Set("")
 	b.data = nil
 	b.selected = nil
 	b.hits = nil
-	b.results = false
+	b.results.Set(false)
 	b.detail = false
 	b.searching = false
-	b.table = false
+	b.table.Set(false)
 	b.tableBusy = false
 	b.status = "Opening " + path
+	b.touch()
 	go func() {
 		if old != nil {
 			_ = old.Close()
@@ -176,10 +209,12 @@ func (b *browser) openPathMode(path string, writable bool) {
 				}
 				if epoch == b.epoch && err != nil {
 					b.status = err.Error()
+					b.touch()
 				}
 				return
 			}
 			b.db = db
+			b.writable.Set(writable)
 			for _, root := range roots {
 				b.roots = append(b.roots, &node{entry: root})
 			}
@@ -188,6 +223,7 @@ func (b *browser) openPathMode(path string, writable bool) {
 			if writable {
 				b.status += " — edits enabled; on mobile export the database to save a copy"
 			}
+			b.touch()
 		})
 	}()
 }
@@ -224,6 +260,7 @@ func (b *browser) applyChildren(n *node, path store.Path, children []store.Node,
 	if truncated {
 		b.status = "Bucket listing truncated"
 	}
+	b.touch()
 }
 
 func (b *browser) selectNode(n *node) {
@@ -232,10 +269,12 @@ func (b *browser) selectNode(n *node) {
 	b.detail = true
 	b.selected = n
 	b.data = nil
-	b.value = ""
+	b.value.Set("")
+	b.touch()
 	if n.entry.IsBucket {
 		b.data = nil
-		b.value = "Bucket: " + n.parent.Child(n.entry.Name).String()
+		b.value.Set("Bucket: " + n.parent.Child(n.entry.Name).String())
+		b.touch()
 		return
 	}
 	if b.db == nil {
@@ -365,6 +404,7 @@ func (b *browser) loadPage(page int) {
 	}
 	db, epoch := b.db, b.epoch
 	b.tableBusy = true
+	b.touch()
 	go func() {
 		entries, total, more, err := db.Entries(page*store.DefaultPageSize, store.DefaultPageSize)
 		b.post(epoch, func() {
@@ -374,7 +414,7 @@ func (b *browser) loadPage(page int) {
 				return
 			}
 			b.entries, b.total, b.hasMore, b.page = entries, total, more, page
-			b.table = true
+			b.table.Set(true)
 		})
 	}()
 }
@@ -383,8 +423,9 @@ func (b *browser) search() {
 	if b.db == nil || b.searching {
 		return
 	}
-	db, epoch, query := b.db, b.epoch, b.query
+	db, epoch, query := b.db, b.epoch, b.query.Get()
 	b.searching = true
+	b.touch()
 	go func() {
 		hits, truncated, err := db.Search([]byte(query), store.DefaultSearchLimit)
 		b.post(epoch, func() {
@@ -394,7 +435,7 @@ func (b *browser) search() {
 				return
 			}
 			b.hits = hits
-			b.results = true
+			b.results.Set(true)
 			b.status = fmt.Sprintf("%d search results", len(hits))
 			if truncated {
 				b.status += " — results truncated"
@@ -417,6 +458,7 @@ func (b *browser) applyValue(n *node, value []byte, truncated bool, err error) {
 	if b.effectiveMode() == "JSON" && len(b.data) > 0 && !json.Valid(b.data) {
 		b.status += " — not valid JSON"
 	}
+	b.touch()
 }
 
 // looksLikeJSON reports whether data starts with a JSON object or array, the
@@ -429,30 +471,30 @@ func looksLikeJSON(data []byte) bool {
 
 // effectiveMode resolves Auto to JSON for values that looksLikeJSON.
 func (b *browser) effectiveMode() string {
-	if b.mode == "Auto" && looksLikeJSON(b.data) {
+	if b.mode.Get() == "Auto" && looksLikeJSON(b.data) {
 		return "JSON"
 	}
-	return b.mode
+	return b.mode.Get()
 }
 
 func (b *browser) renderValue() {
 	switch b.effectiveMode() {
 	case "Raw":
-		b.value = string(b.data)
+		b.value.Set(string(b.data))
 	case "Hex":
-		b.value = hex.Dump(b.data)
+		b.value.Set(hex.Dump(b.data))
 	case "JSON":
-		if b.pretty {
+		if b.pretty.Get() {
 			var buf bytes.Buffer
 			// Indent keeps the original key order and number literals.
 			if err := json.Indent(&buf, b.data, "", "  "); err == nil {
-				b.value = buf.String()
+				b.value.Set(buf.String())
 				return
 			}
 		}
-		b.value = string(b.data)
+		b.value.Set(string(b.data))
 	default:
-		b.value = base64.StdEncoding.EncodeToString(b.data)
+		b.value.Set(base64.StdEncoding.EncodeToString(b.data))
 	}
 }
 
@@ -469,6 +511,7 @@ func (b *browser) rebuildRows() {
 		}
 	}
 	add(b.roots, 0)
+	b.touch()
 }
 
 func (b *browser) toggleNode(n *node) {
@@ -479,146 +522,143 @@ func (b *browser) toggleNode(n *node) {
 	b.rebuildRows()
 }
 
-func (b *browser) view(c *ui.Context) {
-	ui.Column(c).Fill().Padding(12).Gap(8).Children(func() {
-		ui.Toolbar(c, func() {
-			if labeledIconButton(c, "Open", iconOpen).Clicked() {
+func (b *browser) view() {
+	c := ui.Current()
+	revision := b.revision
+	// 1.0 runs a view once; revision rebuilds it when plain fields change.
+	ui.Dynamic(func() {
+		revision.Get()
+		b.viewBody(c)
+	})
+}
+
+func (b *browser) viewBody(c *ui.Context) {
+	size := c.Size()
+	width, height := size.Get().Width, size.Get().Height
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(12), s.Gap(8)).Children(func() {
+		ui.Toolbar(func() {
+			labeledIconButton("Open", iconOpen).OnClick(func() {
 				b.openDialog()
-			}
-			if labeledIconButton(c, "Sample", iconSample).Clicked() {
+			})
+			labeledIconButton("Sample", iconSample).OnClick(func() {
 				b.sample()
-			}
-			if labeledIconButton(c, "All keys", iconList).Disabled(b.db == nil || b.tableBusy).Clicked() {
+			})
+			labeledIconButton("All keys", iconList).Disabled(b.db == nil || b.tableBusy).OnClick(func() {
 				b.loadPage(0)
-			}
-			if labeledIconButton(c, "Export database", iconExport).Disabled(b.db == nil).Clicked() {
+			})
+			labeledIconButton("Export database", iconExport).Disabled(b.db == nil).OnClick(func() {
 				b.export(true)
-			}
-			if b.db != nil {
-				writable := b.db.Writable()
-				if ui.Checkbox(c, &writable, "Allow edits").Changed() {
-					b.changeWritable(writable)
-				}
-			}
-			ui.Spacer(c)
-			if ui.Button(c, "").Label("About").Tooltip("About").Children(func() {
-				ui.Icon(c, iconInfo).Size(16, 16)
-			}).Clicked() {
-				b.about = true
-			}
+			})
+			ui.Show(func() bool { return b.db != nil }, func() {
+				ui.Checkbox(b.writable, "Allow edits").OnChange(func() {
+					b.changeWritable(b.writable.Get())
+				})
+			})
+			ui.Spacer()
+			ui.Button("").Label("About").Tooltip("About").Children(func() {
+				ui.Icon(iconInfo).Style(s.Width(16), s.Height(16))
+			}).OnClick(func() {
+				b.about.Set(true)
+			})
 		})
-		ui.Row(c).Gap(8).Children(func() {
-			if ui.TextInput(c, &b.query).Placeholder("Key prefix").Grow(1).Submitted() {
+		ui.Row().Style(s.Gap(8)).Children(func() {
+			ui.TextInput(b.query).Placeholder("Key prefix").OnSubmit(func() {
 				b.search()
-			}
-			if labeledIconButton(c, "Search", iconSearch).Disabled(b.db == nil || b.searching).Clicked() {
+			}).Style(s.Grow(1))
+			labeledIconButton("Search", iconSearch).Disabled(b.db == nil || b.searching).OnClick(func() {
 				b.search()
-			}
+			})
 		})
-		width, _ := c.Size()
 		if width < 720 {
 			if b.detail {
-				if ui.Button(c, "Back").Clicked() {
+				ui.Button("Back").OnClick(func() {
 					b.detail = false
-				}
-				b.valueView(c)
+					b.touch()
+				})
+				b.valueView()
 			} else {
-				b.treeView(c)
+				b.treeView()
 			}
 		} else {
-			ui.Split(c, &b.width, func() {
-				ui.Column(c).Fill().PaddingEnd(10).Children(func() { b.treeView(c) })
+			ui.Split(b.width, func() {
+				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.PaddingEnd(10)).Children(func() { b.treeView() })
 			}, func() {
-				ui.Column(c).Fill().PaddingStart(12).Children(func() { b.valueView(c) })
-			}).Grow(1)
+				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.PaddingStart(12)).Children(func() { b.valueView() })
+			}).Style(s.Grow(1))
 		}
-		ui.Text(c, b.status).SingleLine()
-		ui.Modal(c, &b.about, func() {
-			width, height := c.Size()
-			ui.Column(c).Width(min(400, width-32)).MaxHeight(height - 48).Padding(12).Gap(12).Children(func() {
-				ui.Row(c).Gap(16).Children(func() {
-					ui.Image(c, appIcon).Size(64, 64).Shrink(0)
-					ui.Column(c).Gap(4).MinWidth(0).Children(func() {
-						ui.Text(c, "BoltDB Viewer").FontSize(20).Bold()
-						ui.Text(c, "Browse and inspect bbolt databases").TextColor(c.Theme().TextMuted)
-					})
+		ui.Text(b.status).Style(s.SingleLine(true))
+		ui.Dialog(b.about, func(panel ui.Element) {
+			panel.Style(s.Width(min(float32(400), width-32)), s.MaxHeight(height-48), s.Padding(12), s.Gap(12))
+			ui.Row().Style(s.Gap(16)).Children(func() {
+				ui.Image(appIcon).Style(s.Width(64), s.Height(64), s.NoShrink(true))
+				ui.Column().Style(s.Gap(4), s.MinWidth(0)).Children(func() {
+					ui.Text("BoltDB Viewer").Style(s.FontSize(20), s.FontWeight(s.Bold))
+					ui.Text("Browse and inspect bbolt databases").Style(s.TextColor(s.Palette.TextMuted))
 				})
-				ui.Text(c, "Open databases read-only, inspect nested buckets and export values or a database snapshot.")
-				ui.Text(c, "Built with Go and MyGo.").FontSize(12).TextColor(c.Theme().TextMuted)
-				ui.Link(c, "github.com/zc310/boltdb_viewer", "https://github.com/zc310/boltdb_viewer")
-				ui.Row(c).Justify(ui.End).Children(func() {
-					if ui.Button(c, "Close").Clicked() {
-						b.about = false
-					}
+			})
+			ui.Text("Open databases read-only, inspect nested buckets and export values or a database snapshot.")
+			ui.Text("Built with Go and MyGo.").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+			ui.Link("github.com/zc310/boltdb_viewer", "https://github.com/zc310/boltdb_viewer")
+			ui.Row().Style(s.Justify(s.End)).Children(func() {
+				ui.Button("Close").OnClick(func() {
+					b.about.Set(false)
 				})
 			})
 		})
-		ui.Modal(c, &b.results, func() {
-			width, height := c.Size()
-			ui.Column(c).Width(min(500, width-32)).Height(min(400, height-80)).Gap(8).Children(func() {
-				ui.Text(c, "Search results").Bold()
-				ui.List(c, nil, len(b.hits), func(i int) {
-					hit := b.hits[i]
-					if ui.Button(c, hit.Label()).Justify(ui.Start).Clicked() {
-						b.results = false
-						b.selectNode(&node{parent: hit.Bucket, entry: store.Node{Name: hit.Key, Size: hit.Size}})
-					}
-				}).Grow(1)
-			})
+		ui.Dialog(b.results, func(panel ui.Element) {
+			panel.Style(s.Width(min(float32(500), width-32)), s.Height(min(float32(400), height-80)), s.Gap(8))
+			ui.Text("Search results").Style(s.FontWeight(s.Bold))
+			ui.List(b.hits, func(hit store.Hit) string { return hit.Label() }, func(hit store.Hit, r ui.ListRow) {
+				ui.Button(hit.Label()).Style(s.Justify(s.Start)).OnClick(func() {
+					b.results.Set(false)
+					b.selectNode(&node{parent: hit.Bucket, entry: store.Node{Name: hit.Key, Size: hit.Size}})
+				})
+			}).Style(s.Grow(1)).TrackScroll(b.hitsScroll)
 		})
-		ui.Modal(c, &b.table, func() {
-			width, height := c.Size()
-			ui.Column(c).Width(min(650, width-32)).Height(min(450, height-80)).Gap(8).Children(func() {
-				ui.Row(c).Gap(8).Children(func() {
-					ui.Text(c, "All keys").FontSize(18).Bold()
-					ui.Text(c, fmt.Sprintf("%d total", b.total)).FontSize(12).TextColor(c.Theme().TextMuted)
+		ui.Dialog(b.table, func(panel ui.Element) {
+			panel.Style(s.Width(min(float32(650), width-32)), s.Height(min(float32(450), height-80)), s.Gap(8))
+			ui.Row().Style(s.Gap(8)).Children(func() {
+				ui.Text("All keys").Style(s.FontSize(18), s.FontWeight(s.Bold))
+				ui.Textf("%d total", b.total).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+			})
+			ui.List(b.entries, func(entry store.Entry) string { return entry.Label() }, func(entry store.Entry, r ui.ListRow) {
+				b.entryRow(entry).OnClick(func() {
+					b.table.Set(false)
+					b.selectNode(&node{parent: entry.Bucket, entry: store.Node{Name: entry.Key, Size: entry.Size}})
 				})
-				ui.List(c, nil, len(b.entries), func(i int) {
-					entry := b.entries[i]
-					b.entryRow(c, entry).OnClick(func() {
-						b.table = false
-						b.selectNode(&node{parent: entry.Bucket, entry: store.Node{Name: entry.Key, Size: entry.Size}})
-					})
-				}).Grow(1).Children(func() {
-					if len(b.entries) == 0 {
-						ui.Text(c, "No keys found").TextColor(c.Theme().TextMuted).Padding(12)
-					}
+			}).Style(s.Grow(1)).TrackScroll(b.entriesScroll)
+			ui.Show(func() bool { return len(b.entries) == 0 }, func() {
+				ui.Text("No keys found").Style(s.TextColor(s.Palette.TextMuted), s.Padding(12))
+			})
+			ui.Row().Style(s.Gap(8)).Children(func() {
+				ui.Button("Previous").Disabled(b.page == 0 || b.tableBusy).OnClick(func() {
+					b.loadPage(b.page - 1)
 				})
-				ui.Row(c).Gap(8).Children(func() {
-					if ui.Button(c, "Previous").Disabled(b.page == 0 || b.tableBusy).Clicked() {
-						b.loadPage(b.page - 1)
-					}
-					ui.Text(c, fmt.Sprintf("Page %d", b.page+1))
-					if ui.Button(c, "Next").Disabled(!b.hasMore || b.tableBusy).Clicked() {
-						b.loadPage(b.page + 1)
-					}
-					if ui.Button(c, "Close").Clicked() {
-						b.table = false
-					}
+				ui.Textf("Page %d", b.page+1)
+				ui.Button("Next").Disabled(!b.hasMore || b.tableBusy).OnClick(func() {
+					b.loadPage(b.page + 1)
+				})
+				ui.Button("Close").OnClick(func() {
+					b.table.Set(false)
 				})
 			})
 		})
-		if ui.AlertDialog(c, &b.confirm, "Delete selection?", "This cannot be undone. Deleting a bucket deletes everything inside it.", "Cancel", "Delete") == 1 {
-			b.deleteSelected()
-		}
+		ui.AlertDialog(b.confirm, "Delete selection?", "This cannot be undone. Deleting a bucket deletes everything inside it.",
+			ui.AlertButton{Label: "Cancel"},
+			ui.AlertButton{Label: "Delete", Destructive: true, OnClick: b.deleteSelected})
 	})
 }
 
 // entryRow keeps the key and its bucket readable without loading value data.
-func (b *browser) entryRow(c *ui.Context, entry store.Entry) ui.Element {
-	t := c.Theme()
-	row := ui.ButtonBase(c).FillWidth().MinWidth(0).Padding(8, 10).Gap(10).
-		Justify(ui.Start).Radius(6).Label(entry.Label())
-	if row.Hovered() {
-		row.Background(t.SurfaceHover)
-	}
+func (b *browser) entryRow(entry store.Entry) ui.Element {
+	row := ui.ButtonBase().Style(s.Width(s.Fill), s.MinWidth(0), s.Padding(8, 10), s.Gap(10), s.Justify(s.Start), s.Radius(6), s.Hover(s.Background(s.Palette.SurfaceHover))).Label(entry.Label())
 	row.Children(func() {
-		ui.Icon(c, treeKey).Size(17, 17).Shrink(0).TextColor(t.TextMuted)
-		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-			ui.Text(c, store.Display(entry.Key)).SingleLine().MinWidth(0).Bold()
-			ui.Text(c, entry.Bucket.String()).SingleLine().MinWidth(0).FontSize(12).TextColor(t.TextMuted)
+		ui.Icon(treeKey).Style(s.Width(17), s.Height(17), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
+		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
+			ui.Text(store.Display(entry.Key)).Style(s.SingleLine(true), s.MinWidth(0), s.FontWeight(s.Bold))
+			ui.Text(entry.Bucket.String()).Style(s.SingleLine(true), s.MinWidth(0), s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 		})
-		ui.Text(c, fmt.Sprintf("%d B", entry.Size)).FontSize(12).Shrink(0).TextColor(t.TextMuted)
+		ui.Textf("%d B", entry.Size).Style(s.FontSize(12), s.NoShrink(true), s.TextColor(s.Palette.TextMuted))
 	})
 	return row
 }
@@ -627,63 +667,64 @@ func (b *browser) sample() {
 	f, err := os.CreateTemp("", "boltdb-viewer-sample-*.db")
 	if err != nil {
 		b.status = err.Error()
+		b.touch()
 		return
 	}
 	path := f.Name()
 	_ = f.Close()
 	if err := store.CreateSample(path); err != nil {
 		b.status = err.Error()
+		b.touch()
 		return
 	}
 	b.openPath(path)
 }
 
-func (b *browser) treeView(c *ui.Context) {
-	t := c.Theme()
-	ui.Column(c).Grow(1).Gap(6).MinWidth(0).Children(func() {
-		ui.Text(c, "BUCKETS & KEYS").FontSize(11).Bold().TextColor(t.TextMuted).Padding(4, 8)
-		ui.List(c, nil, len(b.rows), func(i int) {
-			row := b.rows[i]
+func (b *browser) treeView() {
+	ui.Column().Style(s.Grow(1), s.Gap(6), s.MinWidth(0)).Children(func() {
+		ui.Text("BUCKETS & KEYS").Style(s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(s.Palette.TextMuted), s.Padding(4, 8))
+		ui.List(b.rows, func(row treeRow) *node { return row.node }, func(row treeRow, r ui.ListRow) {
 			n := row.node
-			line := ui.Row(c.Key(n)).Height(36).Padding(0, 4).Radius(6).Clip()
+			line := ui.Row().Key(n)
+			attrs := []s.Attr{s.Height(36), s.Padding(0, 4), s.Radius(6), s.Overflow(s.Clip)}
 			if sameTreeNode(b.selected, n) {
-				line.Background(t.Accent.Alpha(0.14))
-			} else if line.Hovered() {
-				line.Background(t.SurfaceHover)
+				attrs = append(attrs, s.Background(s.Palette.Accent.Alpha(0.14)))
+			} else {
+				attrs = append(attrs, s.Hover(s.Background(s.Palette.SurfaceHover)))
 			}
-			line.Children(func() {
-				ui.Box(c).Width(float32(min(row.depth, 64)) * 16).Shrink(0)
+			line.Style(attrs...).Children(func() {
+				ui.Box().Style(s.Width(float32(min(row.depth, 64))*16), s.NoShrink(true))
 				if n.entry.IsBucket && n.entry.HasKids {
 					action := "Expand "
 					if n.open {
 						action = "Collapse "
 					}
-					ui.ButtonBase(c).Size(32, 32).Center().Label(action + n.entry.Display()).
+					ui.ButtonBase().Style(s.Width(32), s.Height(32), s.Align(s.Center), s.Justify(s.Center)).Label(action + n.entry.Display()).
 						Tooltip(action + n.entry.Display()).OnClick(func() { b.toggleNode(n) }).Children(func() {
-						icon := ui.Icon(c, treeChevron).Size(15, 15).TextColor(t.TextMuted)
+						icon := ui.Icon(treeChevron).Style(s.Width(15), s.Height(15), s.TextColor(s.Palette.TextMuted))
 						if n.open {
-							icon.Rotate(90)
+							icon.Style(s.Rotate(90))
 						}
 					})
 				} else {
-					ui.Box(c).Width(32).Shrink(0)
+					ui.Box().Style(s.Width(32), s.NoShrink(true))
 				}
-				ui.ButtonBase(c).Grow(1).MinWidth(0).Height(36).Gap(8).Justify(ui.Start).
+				ui.ButtonBase().Style(s.Grow(1), s.MinWidth(0), s.Height(36), s.Gap(8), s.Justify(s.Start)).
 					Label(n.entry.Display()).OnClick(func() { b.selectNode(n) }).Children(func() {
 					icon := treeKey
-					color := t.TextMuted
+					color := s.Palette.TextMuted
 					if n.entry.IsBucket {
 						icon = treeFolder
-						color = t.Accent
+						color = s.Palette.Accent
 					}
-					ui.Icon(c, icon).Size(17, 17).Shrink(0).TextColor(color)
-					ui.Text(c, n.entry.Display()).SingleLine().MinWidth(0).Shrink(1)
+					ui.Icon(icon).Style(s.Width(17), s.Height(17), s.NoShrink(true), s.TextColor(color))
+					ui.Text(n.entry.Display()).Style(s.SingleLine(true), s.MinWidth(0), s.Shrink(1))
 				})
 			})
-		}).Grow(1)
-		if b.db == nil && len(b.rows) == 0 {
-			ui.Text(c, "Open a database to browse its contents.").FontSize(12).TextColor(t.TextMuted).Padding(8)
-		}
+		}).Style(s.Grow(1)).TrackScroll(b.treeScroll)
+		ui.Show(func() bool { return b.db == nil && len(b.rows) == 0 }, func() {
+			ui.Text("Open a database to browse its contents.").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.Padding(8))
+		})
 	})
 }
 
@@ -700,37 +741,37 @@ func sameTreeNode(a, b *node) bool {
 	return true
 }
 
-func (b *browser) valueView(c *ui.Context) {
-	ui.Column(c).Grow(1).Gap(8).Children(func() {
-		ui.ScrollHorizontal(c).Height(44).Children(func() {
-			ui.Row(c).Gap(8).Children(func() {
-				if ui.Select(c, &b.mode, []string{"Auto", "Base64", "Raw", "Hex", "JSON"}).Changed() && b.data != nil {
+func (b *browser) valueView() {
+	ui.Column().Style(s.Grow(1), s.Gap(8)).Children(func() {
+		ui.ScrollView().Style(s.Direction(s.Horizontal), s.Overflow(s.ScrollX), s.Height(44)).Children(func() {
+			ui.Row().Style(s.Gap(8)).Children(func() {
+				ui.Select(b.mode, []string{"Auto", "Base64", "Raw", "Hex", "JSON"}).OnChange(func() {
 					b.renderValue()
-				}
-				if b.effectiveMode() == "JSON" {
-					if ui.Checkbox(c, &b.pretty, "Pretty").Tooltip("Pretty-print JSON").Changed() && b.data != nil {
+				})
+				ui.Show(func() bool { return b.effectiveMode() == "JSON" }, func() {
+					ui.Checkbox(b.pretty, "Pretty").Tooltip("Pretty-print JSON").OnChange(func() {
 						b.renderValue()
-					}
-				}
-				if labeledIconButton(c, "Export value", iconExport).Disabled(b.selected == nil || b.selected.entry.IsBucket).Clicked() {
+					})
+				})
+				labeledIconButton("Export value", iconExport).Disabled(b.selected == nil || b.selected.entry.IsBucket).OnClick(func() {
 					b.export(false)
-				}
-				if labeledIconButton(c, "Delete", iconDelete).Disabled(b.selected == nil || b.db == nil || !b.db.Writable()).Clicked() {
-					b.confirm = true
-				}
+				})
+				labeledIconButton("Delete", iconDelete).Disabled(b.selected == nil || b.db == nil || !b.db.Writable()).OnClick(func() {
+					b.confirm.Set(true)
+				})
 			})
 		})
 		if b.effectiveMode() == "JSON" {
-			b.jsonEditor(c)
+			b.jsonEditor()
 		} else {
-			ui.TextArea(c, &b.value).ReadOnly(true).Grow(1)
+			ui.TextArea(b.value).ReadOnly(true).Style(s.Grow(1))
 		}
 	})
 }
 
 // jsonEditor shows JSON with syntax highlighting and line numbers in a
 // read-only code editor, keeping its scroll position between frames.
-func (b *browser) jsonEditor(c *ui.Context) {
+func (b *browser) jsonEditor() {
 	if b.code == nil {
 		b.code = &editor.State{
 			Buffer:      editor.NewBuffer(""),
@@ -740,17 +781,33 @@ func (b *browser) jsonEditor(c *ui.Context) {
 		}
 		b.code.Buffer.SetLanguage(editor.LanguageNamed("json"))
 	}
-	if b.code.Buffer.String() != b.value {
-		b.code.Buffer.Reset(b.value)
-	}
-	editor.View(c, b.code).Grow(1)
+	ui.Effect(func() {
+		b.code.Buffer.Reset(b.value.Get())
+	})
+	editor.View(b.code).Style(s.Grow(1))
 }
 
 func main() {
 	if len(os.Args) > 2 {
 		log.Fatal("usage: boltdb_viewer [database]")
 	}
-	b := &browser{width: 300, mode: "Auto", pretty: true, status: "Open a database"}
+	b := &browser{
+		width:         ui.NewSignal[float32](300),
+		mode:          ui.NewSignal("Auto"),
+		pretty:        ui.NewSignal(true),
+		query:         ui.NewSignal(""),
+		value:         ui.NewSignal(""),
+		writable:      ui.NewSignal(false),
+		about:         ui.NewSignal(false),
+		results:       ui.NewSignal(false),
+		table:         ui.NewSignal(false),
+		confirm:       ui.NewSignal(false),
+		revision:      ui.NewSignal(0),
+		status:        "Open a database",
+		treeScroll:    ui.NewScrollState(),
+		hitsScroll:    ui.NewScrollState(),
+		entriesScroll: ui.NewScrollState(),
+	}
 	mygo.App.WhenReady(func() {
 		b.window = mygo.NewWindow(mygo.WindowOptions{
 			Title: "BoltDB Viewer", Width: 1000, Height: 700,

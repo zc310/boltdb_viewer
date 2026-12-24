@@ -14,6 +14,26 @@ import (
 	bolt "go.etcd.io/bbolt"
 )
 
+// newTestBrowser returns a browser with the signals the view needs.
+func newTestBrowser() *browser {
+	return &browser{
+		width:         ui.NewSignal[float32](300),
+		mode:          ui.NewSignal("Base64"),
+		pretty:        ui.NewSignal(true),
+		query:         ui.NewSignal(""),
+		value:         ui.NewSignal(""),
+		writable:      ui.NewSignal(false),
+		about:         ui.NewSignal(false),
+		results:       ui.NewSignal(false),
+		table:         ui.NewSignal(false),
+		confirm:       ui.NewSignal(false),
+		revision:      ui.NewSignal(0),
+		treeScroll:    ui.NewScrollState(),
+		hitsScroll:    ui.NewScrollState(),
+		entriesScroll: ui.NewScrollState(),
+	}
+}
+
 func TestBrowseSample(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "sample.db")
 	if err := store.CreateSample(path); err != nil {
@@ -62,7 +82,7 @@ func TestBrowseSample(t *testing.T) {
 	for _, child := range users.children {
 		if string(child.entry.Name) == "user:1" {
 			b.selectNode(child)
-			if !strings.Contains(b.value, `"name": "User 1"`) {
+			if !strings.Contains(b.value.Get(), `"name": "User 1"`) {
 				t.Fatalf("unexpected value: %q", b.value)
 			}
 			return
@@ -105,10 +125,10 @@ func TestLargeValuePreviewAndExport(t *testing.T) {
 	if len(b.data) != previewLimit || !strings.Contains(b.status, "showing first 4096 bytes") {
 		t.Fatalf("preview length %d, status %q", len(b.data), b.status)
 	}
-	b.mode = "Hex"
+	b.mode.Set("Hex")
 	b.renderValue()
-	if len(b.value) > previewLimit*6 {
-		t.Fatalf("hex preview unexpectedly large: %d bytes", len(b.value))
+	if len(b.value.Get()) > previewLimit*6 {
+		t.Fatalf("hex preview unexpectedly large: %d bytes", len(b.value.Get()))
 	}
 	var exported bytes.Buffer
 	if err := st.WriteValue(store.NewPath("bucket"), []byte("key"), &exported); err != nil {
@@ -120,7 +140,7 @@ func TestLargeValuePreviewAndExport(t *testing.T) {
 }
 
 func TestTreeOnlyBuildsVisibleRows(t *testing.T) {
-	b := &browser{width: 300, mode: "Base64"}
+	b := newTestBrowser()
 	for i := range 2000 {
 		b.roots = append(b.roots, &node{entry: store.Node{Name: []byte(fmt.Sprintf("bucket-%04d", i))}})
 	}
@@ -135,7 +155,7 @@ func TestTreeOnlyBuildsVisibleRows(t *testing.T) {
 }
 
 func TestTreeExpandAndAboutDialog(t *testing.T) {
-	b := &browser{width: 300, mode: "Base64"}
+	b := newTestBrowser()
 	parent := &node{entry: store.Node{Name: []byte("parent"), IsBucket: true, HasKids: true}, loaded: true}
 	parent.children = []*node{{entry: store.Node{Name: []byte("child")}, parent: store.NewPath("parent")}}
 	b.roots = []*node{parent}
@@ -175,14 +195,17 @@ func TestTreeExpandAndAboutDialog(t *testing.T) {
 	if err := tester.Click("Close"); err != nil {
 		t.Fatal(err)
 	}
-	if b.about {
+	if b.about.Get() {
 		t.Fatal("about dialog did not close")
 	}
 }
 
 func TestAllKeysRowSelection(t *testing.T) {
 	entry := store.Entry{Bucket: store.NewPath("Users", "Profile"), Key: []byte("display_name"), Size: 42}
-	b := &browser{width: 300, mode: "Base64", table: true, entries: []store.Entry{entry}, total: 1}
+	b := newTestBrowser()
+	b.table.Set(true)
+	b.entries = []store.Entry{entry}
+	b.total = 1
 	tester := ui.NewTester(b.view, 390, 844)
 	if !tester.HasText("display_name") || !tester.HasText("Users/Profile") || !tester.HasText("42 B") {
 		t.Fatal("key, bucket or size is missing from the row")
@@ -190,51 +213,52 @@ func TestAllKeysRowSelection(t *testing.T) {
 	if err := tester.Click(entry.Label()); err != nil {
 		t.Fatal(err)
 	}
-	if b.table || b.selected == nil || !bytes.Equal(b.selected.entry.Name, entry.Key) || b.selected.parent.String() != entry.Bucket.String() {
+	if b.table.Get() || b.selected == nil || !bytes.Equal(b.selected.entry.Name, entry.Key) || b.selected.parent.String() != entry.Bucket.String() {
 		t.Fatal("selecting a row did not open the correct key")
 	}
 }
 
 func TestValueModesAndNarrowLayout(t *testing.T) {
-	b := &browser{width: 300, mode: "Base64", data: []byte("hello")}
+	b := newTestBrowser()
+	b.data = []byte("hello")
 	b.renderValue()
-	if b.value != "aGVsbG8=" {
-		t.Fatalf("base64: %q", b.value)
+	if b.value.Get() != "aGVsbG8=" {
+		t.Fatalf("base64: %q", b.value.Get())
 	}
-	b.mode = "Raw"
+	b.mode.Set("Raw")
 	b.renderValue()
-	if b.value != "hello" {
-		t.Fatalf("raw: %q", b.value)
+	if b.value.Get() != "hello" {
+		t.Fatalf("raw: %q", b.value.Get())
 	}
-	b.mode = "Hex"
+	b.mode.Set("Hex")
 	b.renderValue()
-	if !strings.Contains(b.value, "68 65 6c 6c 6f") {
-		t.Fatalf("hex: %q", b.value)
+	if !strings.Contains(b.value.Get(), "68 65 6c 6c 6f") {
+		t.Fatalf("hex: %q", b.value.Get())
 	}
-	b.mode = "JSON"
+	b.mode.Set("JSON")
 	b.data = []byte(`{"b":2,"a":1}`)
-	b.pretty = true
+	b.pretty.Set(true)
 	b.renderValue()
-	if b.value != "{\n  \"b\": 2,\n  \"a\": 1\n}" {
-		t.Fatalf("json pretty: %q", b.value)
+	if b.value.Get() != "{\n  \"b\": 2,\n  \"a\": 1\n}" {
+		t.Fatalf("json pretty: %q", b.value.Get())
 	}
-	b.pretty = false
+	b.pretty.Set(false)
 	b.renderValue()
-	if b.value != `{"b":2,"a":1}` {
-		t.Fatalf("json raw: %q", b.value)
+	if b.value.Get() != `{"b":2,"a":1}` {
+		t.Fatalf("json raw: %q", b.value.Get())
 	}
 	b.data = []byte(`{not json}`)
-	b.pretty = true
+	b.pretty.Set(true)
 	b.renderValue()
-	if b.value != `{not json}` {
-		t.Fatalf("invalid json: %q", b.value)
+	if b.value.Get() != `{not json}` {
+		t.Fatalf("invalid json: %q", b.value.Get())
 	}
-	b.mode = "Auto"
+	b.mode.Set("Auto")
 	b.data = []byte(`{"b":2,"a":1}`)
-	b.pretty = true
+	b.pretty.Set(true)
 	b.renderValue()
-	if b.effectiveMode() != "JSON" || b.value != "{\n  \"b\": 2,\n  \"a\": 1\n}" {
-		t.Fatalf("auto json: %q (%q)", b.value, b.effectiveMode())
+	if b.effectiveMode() != "JSON" || b.value.Get() != "{\n  \"b\": 2,\n  \"a\": 1\n}" {
+		t.Fatalf("auto json: %q (%q)", b.value.Get(), b.effectiveMode())
 	}
 	b.data = []byte("123")
 	b.renderValue()
@@ -253,13 +277,14 @@ func TestValueModesAndNarrowLayout(t *testing.T) {
 	}
 	// Auto detects JSON again so the tester renders the code editor.
 	b.data = []byte(`{"a":1}`)
-	b.pretty = true
+	b.pretty.Set(true)
 	b.renderValue()
 	tester := ui.NewTester(b.view, 390, 844)
 	if !tester.HasText("Open") {
 		t.Fatal("toolbar missing in narrow layout")
 	}
 	b.detail = true
+	b.touch()
 	tester.Frame()
 	if !tester.HasText("Back") {
 		t.Fatal("back navigation missing in narrow layout")
@@ -267,8 +292,8 @@ func TestValueModesAndNarrowLayout(t *testing.T) {
 	if b.code == nil {
 		t.Fatal("JSON code editor missing")
 	}
-	if got := b.code.Buffer.String(); got != b.value {
-		t.Fatalf("JSON editor shows %q, want %q", got, b.value)
+	if got := b.code.Buffer.String(); got != b.value.Get() {
+		t.Fatalf("JSON editor shows %q, want %q", got, b.value.Get())
 	}
 	// About sits in the toolbar, which collapses into an overflow menu on
 	// narrow screens.
@@ -284,7 +309,7 @@ func TestValueModesAndNarrowLayout(t *testing.T) {
 }
 
 func TestToolbarOverflowsOnNarrowScreens(t *testing.T) {
-	b := &browser{width: 300, mode: "Base64"}
+	b := newTestBrowser()
 	tester := ui.NewTester(b.view, 390, 844)
 	if !tester.HasText("Open") {
 		t.Fatal("toolbar is missing")

@@ -3,8 +3,8 @@ module boltdb_viewer
 go 1.27.3
 
 require (
-	github.com/egoist/mygo v0.10.0
-	go.etcd.io/bbolt v1.5.0
+	github.com/egoist/mygo v0.11.1
+	go.etcd.io/bbolt v1.5.1
 )
 
 require (

@@ -19,7 +19,8 @@ go run . /path/to/database.db
 ```
 
 Use **Open** to choose a file, or **Sample** to create a temporary example.
-The toolbar scrolls horizontally on narrow screens.
+On narrow screens, toolbar actions that do not fit move into the overflow menu
+at the end of the toolbar.
 
 ## Browse
 

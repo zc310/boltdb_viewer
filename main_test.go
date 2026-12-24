@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -219,10 +220,29 @@ func TestValueModesAndNarrowLayout(t *testing.T) {
 	if !tester.HasText("Back") {
 		t.Fatal("back navigation missing in narrow layout")
 	}
-	if err := tester.Click("About"); err != nil {
+	// About sits in the toolbar, which collapses into an overflow menu on
+	// narrow screens.
+	if err := tester.Click("More"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tester.ChooseMenuItem("About"); err != nil {
 		t.Fatal(err)
 	}
 	if !tester.HasText("BoltDB Viewer") {
 		t.Fatal("about dialog missing in narrow layout")
+	}
+}
+
+func TestToolbarOverflowsOnNarrowScreens(t *testing.T) {
+	b := &browser{width: 300, mode: "Base64"}
+	tester := ui.NewTester(b.view, 390, 844)
+	if !tester.HasText("Open") {
+		t.Fatal("toolbar is missing")
+	}
+	if err := tester.Click("More"); err != nil {
+		t.Fatal(err)
+	}
+	if menu := tester.Menu(); !slices.Contains(menu, "Export database") {
+		t.Fatalf("overflow menu is %q", menu)
 	}
 }

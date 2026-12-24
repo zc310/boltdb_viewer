@@ -448,31 +448,28 @@ func (b *browser) toggleNode(n *node) {
 
 func (b *browser) view(c *ui.Context) {
 	ui.Column(c).Fill().Padding(12).Gap(8).Children(func() {
-		ui.Row(c).Height(44).Gap(8).Children(func() {
-			ui.ScrollHorizontal(c).Grow(1).MinWidth(0).Children(func() {
-				ui.Row(c).Gap(8).Children(func() {
-					if labeledIconButton(c, "Open", iconOpen).Clicked() {
-						b.openDialog()
-					}
-					if labeledIconButton(c, "Sample", iconSample).Clicked() {
-						b.sample()
-					}
-					if labeledIconButton(c, "All keys", iconList).Disabled(b.db == nil || b.tableBusy).Clicked() {
-						b.loadPage(0)
-					}
-					if labeledIconButton(c, "Export database", iconExport).Disabled(b.db == nil).Clicked() {
-						b.export(true)
-					}
-					if b.db != nil {
-						writable := b.db.Writable()
-						if ui.Checkbox(c, &writable, "Allow edits").Changed() {
-							b.changeWritable(writable)
-						}
-					}
-				})
-			})
-			if ui.Button(c, "").Size(40, 40).Padding(0).Center().Shrink(0).Label("About").Tooltip("About").Children(func() {
-				ui.Icon(c, iconInfo).Size(18, 18)
+		ui.Toolbar(c, func() {
+			if labeledIconButton(c, "Open", iconOpen).Clicked() {
+				b.openDialog()
+			}
+			if labeledIconButton(c, "Sample", iconSample).Clicked() {
+				b.sample()
+			}
+			if labeledIconButton(c, "All keys", iconList).Disabled(b.db == nil || b.tableBusy).Clicked() {
+				b.loadPage(0)
+			}
+			if labeledIconButton(c, "Export database", iconExport).Disabled(b.db == nil).Clicked() {
+				b.export(true)
+			}
+			if b.db != nil {
+				writable := b.db.Writable()
+				if ui.Checkbox(c, &writable, "Allow edits").Changed() {
+					b.changeWritable(writable)
+				}
+			}
+			ui.Spacer(c)
+			if ui.Button(c, "").Label("About").Tooltip("About").Children(func() {
+				ui.Icon(c, iconInfo).Size(16, 16)
 			}).Clicked() {
 				b.about = true
 			}
